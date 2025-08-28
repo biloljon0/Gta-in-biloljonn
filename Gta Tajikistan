@@ -1,0 +1,320 @@
+GTA in biloljonn 
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Mini-GTA Prototype</title>
+<style>
+  html,body { height:100%; margin:0; background:#111; color:#ddd; font-family:Arial,Helvetica,sans-serif; }
+  #game { display:block; margin:10px auto; background:#6aa84f; box-shadow:0 8px 30px rgba(0,0,0,.7); }
+  #ui { width:800px; margin:0 auto; display:flex; justify-content:space-between; padding:6px 10px; }
+  .stat { font-size:14px; }
+  button { padding:6px 10px; border-radius:6px; border:none; background:#333; color:#fff; cursor:pointer; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <div class="stat">Health: <span id="hp">100</span></div>
+  <div class="stat">Score: <span id="score">0</span></div>
+  <div><button id="restart">Restart</button></div>
+</div>
+<canvas id="game" width="800" height="600"></canvas>
+
+<script>
+/* Mini GTA-like top-down prototype
+   - Save as .html and open in browser
+   - Controls: W/S accelerate/brake, A/D steer, Space shoot
+*/
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+let keys = {};
+window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; });
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+const uiHP = document.getElementById('hp');
+const uiScore = document.getElementById('score');
+document.getElementById('restart').onclick = () => init();
+
+function rand(min, max){ return Math.random()*(max-min)+min; }
+
+class Entity {
+  constructor(x,y,w,h,angle=0){
+    this.x=x; this.y=y; this.w=w; this.h=h; this.angle=angle;
+    this.vx=0; this.vy=0; this.speed=0;
+    this.maxSpeed=200;
+    this.dead=false;
+  }
+  bbox(){ return {x:this.x - this.w/2, y:this.y - this.h/2, w:this.w, h:this.h}; }
+  intersects(other){
+    const a=this.bbox(), b=other.bbox();
+    return !(a.x+a.w < b.x || a.x > b.x+b.w || a.y+a.h < b.y || a.y > b.y+b.h);
+  }
+  drawRect(color){
+    ctx.save();
+    ctx.translate(this.x,this.y);
+    ctx.rotate(this.angle);
+    ctx.fillStyle = color;
+    ctx.fillRect(-this.w/2, -this.h/2, this.w, this.h);
+    ctx.restore();
+  }
+}
+
+class Player extends Entity {
+  constructor(x,y){
+    super(x,y,36,20,0);
+    this.health = 100;
+    this.score = 0;
+    this.accel = 240; // pixels/s^2
+    this.turnSpeed = 3.2; // rad/s
+    this.maxSpeed = 260;
+    this.friction = 0.98;
+    this.reload = 0;
+  }
+  update(dt){
+    // Controls
+    if (keys['w']) this.speed += this.accel*dt;
+    if (keys['s']) this.speed -= this.accel*dt;
+    // steering only when moving
+    if (Math.abs(this.speed) > 10) {
+      if (keys['a']) this.angle -= this.turnSpeed*dt * Math.sign(this.speed);
+      if (keys['d']) this.angle += this.turnSpeed*dt * Math.sign(this.speed);
+    }
+    // limit speed
+    this.speed = Math.max(-this.maxSpeed*0.5, Math.min(this.maxSpeed, this.speed));
+    // apply friction
+    this.speed *= Math.pow(this.friction, dt*60);
+    // integrate
+    this.vx = Math.cos(this.angle)*this.speed;
+    this.vy = Math.sin(this.angle)*this.speed;
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    // clamp to world
+    this.x = Math.max(20, Math.min(worldW-20, this.x));
+    this.y = Math.max(20, Math.min(worldH-20, this.y));
+    // reload
+    if (this.reload > 0) this.reload -= dt;
+    // Shoot
+    if (keys[' '] && this.reload <= 0) {
+      spawnBullet(this.x + Math.cos(this.angle)*30, this.y + Math.sin(this.angle)*30, this.angle, this);
+      this.reload = 0.22;
+    }
+  }
+  draw(){ this.drawRect('#0af'); }
+}
+
+class NPC extends Entity {
+  constructor(x,y){
+    super(x,y,34,18,rand(0,Math.PI*2));
+    this.speed = rand(40,110);
+    this.maxSpeed = 140;
+    this.turnTimer = rand(0.6,2.5);
+    this.color = '#c33';
+  }
+  update(dt){
+    this.turnTimer -= dt;
+    if (this.turnTimer <=0){
+      this.angle += rand(-1.5,1.5);
+      this.turnTimer = rand(0.6,2.5);
+    }
+    // move forward
+    this.vx = Math.cos(this.angle)*this.speed;
+    this.vy = Math.sin(this.angle)*this.speed;
+    this.x += this.vx*dt; this.y += this.vy*dt;
+    // bounce on borders
+    if (this.x < 10 || this.x > worldW-10) this.angle = Math.PI - this.angle;
+    if (this.y < 10 || this.y > worldH-10) this.angle = -this.angle;
+  }
+  draw(){ ctx.save(); ctx.translate(this.x,this.y); ctx.rotate(this.angle); ctx.fillStyle=this.color; ctx.fillRect(-this.w/2,-this.h/2,this.w,this.h); ctx.restore(); }
+}
+
+class Bullet extends Entity {
+  constructor(x,y,angle,owner){
+    super(x,y,6,4,angle);
+    this.speed = 600;
+    this.owner = owner;
+    this.life = 1.6;
+  }
+  update(dt){
+    this.x += Math.cos(this.angle)*this.speed*dt;
+    this.y += Math.sin(this.angle)*this.speed*dt;
+    this.life -= dt;
+    if (this.life <= 0) this.dead = true;
+    // off world
+    if (this.x < -50 || this.x > worldW+50 || this.y < -50 || this.y > worldH+50) this.dead = true;
+  }
+  draw(){ this.drawRect('#ff0'); }
+}
+
+// Simple world (bigger than canvas for pseudo-map)
+const worldW = 2000, worldH = 1200;
+let player, npcs = [], bullets = [], cam = {x:0,y:0};
+
+function spawnNPCs(n){
+  for(let i=0;i<n;i++){
+    const x = rand(100, worldW-100), y = rand(100, worldH-100);
+    npcs.push(new NPC(x,y));
+  }
+}
+
+function spawnBullet(x,y,angle,owner){
+  bullets.push(new Bullet(x,y,angle,owner));
+}
+
+// Simple static obstacles (rects)
+const obstacles = [
+  {x:400,y:200,w:300,h:40},
+  {x:1200,y:500,w:40,h:400},
+  {x:800,y:900,w:600,h:40},
+  {x:1600,y:220,w:300,h:40}
+];
+
+function boxCollide(a,b){
+  return !(a.x+a.w < b.x || a.x > b.x+b.w || a.y+a.h < b.y || a.y > b.y+b.h);
+}
+
+// Initialization
+function init(){
+  player = new Player(worldW/2, worldH/2);
+  npcs = []; bullets = [];
+  spawnNPCs(7);
+  player.health = 100; player.score = 0;
+  uiHP.textContent = player.health; uiScore.textContent = player.score;
+}
+
+let last = performance.now();
+function loop(now){
+  const dt = Math.min(0.033, (now - last)/1000); last = now;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+function update(dt){
+  player.update(dt);
+  // update NPCs
+  for (let npc of npcs) npc.update(dt);
+  // update bullets
+  for (let b of bullets) b.update(dt);
+  // bullets hit NPCs
+  for (let b of bullets){
+    if (b.dead) continue;
+    for (let n of npcs){
+      if (n.dead) continue;
+      if (b.owner !== n && b.owner !== n){ /* nothing */ }
+      if (b.intersects(n)){
+        n.dead = true;
+        b.dead = true;
+        player.score += 10;
+      }
+    }
+    // bullet hits player (avoid friendly fire)
+    if (b.owner !== player && b.intersects(player)){
+      player.health -= 15;
+      b.dead = true;
+    }
+  }
+  // remove dead npcs/bullets and respawn
+  let removed = npcs.filter(n=>n.dead).length;
+  npcs = npcs.filter(n=>!n.dead);
+  bullets = bullets.filter(b=>!b.dead);
+  if (removed > 0){
+    for (let i=0;i<removed;i++) spawnNPCs(1);
+  }
+  // simple collision between player and obstacles: push back
+  const pb = player.bbox();
+  for (let ob of obstacles){
+    if (boxCollide(pb, ob)){
+      // push player out along shortest axis
+      const left = pb.x - ob.x;
+      const right = (ob.x+ob.w) - (pb.x+pb.w);
+      const top = pb.y - ob.y;
+      const bottom = (ob.y+ob.h) - (pb.y+pb.h);
+      const minOverlap = Math.min(Math.abs(left), Math.abs(right), Math.abs(top), Math.abs(bottom));
+      if (minOverlap === Math.abs(left)) player.x += Math.sign(left)*Math.abs(left);
+      else if (minOverlap === Math.abs(right)) player.x -= Math.sign(right)*Math.abs(right);
+      else if (minOverlap === Math.abs(top)) player.y += Math.sign(top)*Math.abs(top);
+      else player.y -= Math.sign(bottom)*Math.abs(bottom);
+      player.speed *= 0.4;
+    }
+  }
+  // NPCs collide with player
+  for (let n of npcs){
+    if (n.intersects(player)){
+      player.health -= 12 * dt; // continuous damage while stuck
+      // simple bounce
+      n.angle += Math.PI * 0.5;
+      player.speed *= 0.8;
+    }
+  }
+  // update UI
+  uiHP.textContent = Math.max(0, Math.floor(player.health));
+  uiScore.textContent = player.score;
+  // game over?
+  if (player.health <= 0){
+    // reset
+    init();
+  }
+  // camera follows player
+  cam.x = player.x - W/2;
+  cam.y = player.y - H/2;
+  // clamp camera to world
+  cam.x = Math.max(0, Math.min(worldW - W, cam.x));
+  cam.y = Math.max(0, Math.min(worldH - H, cam.y));
+}
+
+// draw grid + map
+function drawMap(){
+  const startX = Math.floor(cam.x / 50) * 50;
+  const startY = Math.floor(cam.y / 50) * 50;
+  ctx.fillStyle = '#7fbf6f';
+  ctx.fillRect(0,0,W,H);
+  // road rectangles (simple)
+  ctx.fillStyle = '#333';
+  ctx.fillRect(-cam.x + 300, -cam.y + 0, 200, worldH); // vertical road
+  ctx.fillRect(-cam.x + 0, -cam.y + 420, worldW, 140); // horizontal road
+  // obstacles (buildings)
+  ctx.fillStyle = '#666';
+  for (let ob of obstacles){
+    ctx.fillRect(ob.x - cam.x, ob.y - cam.y, ob.w, ob.h);
+  }
+  // grid lines (decor)
+  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  ctx.lineWidth = 1;
+  for (let x = startX; x < cam.x + W + 50; x += 50){
+    ctx.beginPath(); ctx.moveTo(x - cam.x, 0); ctx.lineTo(x - cam.x, H); ctx.stroke();
+  }
+  for (let y = startY; y < cam.y + H + 50; y += 50){
+    ctx.beginPath(); ctx.moveTo(0, y - cam.y); ctx.lineTo(W, y - cam.y); ctx.stroke();
+  }
+}
+
+function render(){
+  // clear
+  ctx.clearRect(0,0,W,H);
+  // map
+  drawMap();
+  // draw NPCs
+  for (let n of npcs) n.draw();
+  // draw player
+  player.draw();
+  // draw bullets
+  for (let b of bullets) b.draw();
+  // HUD mini compass
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.fillRect(8, H-56, 160, 48);
+  ctx.fillStyle = '#fff';
+  ctx.font = '12px monospace';
+  ctx.fillText('Position: ' + Math.floor(player.x) + ',' + Math.floor(player.y), 14, H-32);
+  ctx.fillText('Speed: ' + Math.floor(player.speed), 14, H-16);
+}
+
+// start
+init();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
